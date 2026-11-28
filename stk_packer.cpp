@@ -1,4 +1,3 @@
-// Actually doesn't work, engine can't decompress entries somewhy
 #include <iostream>
 #include <fstream>
 #include <vector>
@@ -14,6 +13,7 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
+#include <zlib.h>
 
 // LZMA SDK headers
 extern "C" {
@@ -148,6 +148,45 @@ inline static bool compress_data_lzma(const std::vector<uint8_t>& uncompressed_d
     }
 }
 
+inline static bool compress_data_zlib(const std::vector<uint8_t>& uncompressed_data,
+    std::vector<uint8_t>& compressed_data) {
+    compressed_data.clear();
+    if (uncompressed_data.empty()) {
+        return true;
+    }
+    compressed_data.resize(uncompressed_data.size());
+    uLongf buffer_size = compressed_data.size();
+    int result = compress2(compressed_data.data(), &buffer_size, uncompressed_data.data(), uncompressed_data.size(), Z_DEFAULT_COMPRESSION);
+    compressed_data.resize(buffer_size);
+
+    if (compressed_data.size() >= uncompressed_data.size() || true) {
+        std::cout << "Pushing uncompressed" << std::endl;
+        compressed_data.resize(uncompressed_data.size());
+        memcpy_s(compressed_data.data(), compressed_data.size(), uncompressed_data.data(), uncompressed_data.size());
+        return true;
+    }
+
+    if (result == Z_BUF_ERROR) {
+        std::cerr << "ZLIB ERROR: output buffer too small" << std::endl;
+        return false;
+    }
+    if (result == Z_MEM_ERROR) {
+        std::cerr << "ZLIB ERROR: not enough memory" << std::endl;
+        return false;
+    }
+    if (result == Z_MEM_ERROR) {
+        std::cerr << "ZLIB ERROR: invalid level" << std::endl;
+        return false;
+    }
+    if (result == Z_OK) {
+        return true;
+    } else {
+        std::cerr << "ZLIB ERROR: Unhandled result" << std::endl;
+        throw std::exception("ZLIB ERROR: Unhandled result");
+        return false;
+    }
+}
+
 
 int main(int argc, char* argv[]) {
     if (argc < 3) {
@@ -182,7 +221,7 @@ int main(int argc, char* argv[]) {
     std::cout << "Found " << file_paths.size() << " files to process." << std::endl;
 
     // --- Phase 2: Read and compress files in parallel ---
-    const unsigned int num_threads = std::thread::hardware_concurrency();
+    const unsigned int num_threads = std::max(1u, std::thread::hardware_concurrency());
     std::cout << "Using " << num_threads << " threads for compression." << std::endl;
 
     std::vector<StkFileEntryInfo> all_entries_info;
@@ -226,9 +265,10 @@ int main(int argc, char* argv[]) {
             }
             file_reader.close();
 
-            if (!compress_data_lzma(original_content, entry.temp_compressed_data)) {
+            //if (!compress_data_lzma(original_content, entry.temp_compressed_data)) {
+            if (!compress_data_zlib(original_content, entry.temp_compressed_data)) {
                 std::lock_guard<std::mutex> lock(cout_mutex);
-                std::cerr << "  Error: LZMA compression failed for " << relative_path_str << ". Skipping." << std::endl;
+                std::cerr << "  Error: zlib compression failed for " << relative_path_str << ". Skipping." << std::endl;
                 continue;
             }
 
@@ -322,7 +362,7 @@ int main(int argc, char* argv[]) {
 
     // --- Phase 7: Construct Header ---
     StkPakHeader header;
-    header.raw_flags_version_byte = (0x10) | (0x06); // LZMA | Version 6
+    header.raw_flags_version_byte = (0x00) | (0x06); // LZMA 0x10 | Version 6
     header.signature = STK_PAK_SIGNATURE;
     memset(header.padding, 0x20, sizeof(header.padding));
     header.xor_key = xor_key;
@@ -360,5 +400,4 @@ int main(int argc, char* argv[]) {
     std::cout << "  Total File Data Size (xored, compressed): " << total_data_size << " bytes" << std::endl;
 
     return 0;
-
 }
