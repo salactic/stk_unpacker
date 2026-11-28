@@ -1,4 +1,4 @@
-﻿#include <iostream>
+#include <iostream>
 #include <fstream>
 #include <vector>
 #include <string>
@@ -11,6 +11,8 @@
 #include <cstddef>
 #include <array>
 #include <zlib.h>
+#include <charconv>
+#include <cstdio>
 
 extern "C" {
 #include "c/LzmaDec.h" // Ensure this path is correct for your LZMA SDK
@@ -205,7 +207,7 @@ inline static bool decompress_lzma(std::vector<uint8_t>& in_buffer, std::vector<
 struct StkPakHeader {
     uint8_t raw_flags_version_byte;
     uint32_t signature;
-    uint8_t padding[8];
+    char build_date[8];
     uint32_t xor_key;
     uint32_t num_entries;
     uint32_t entry_table_size;
@@ -226,6 +228,32 @@ struct StkFileEntry {
     uint32_t crc32_val;
     uint16_t flags;
 };
+
+struct StkDate {
+    int year = 0;
+    int month = 0;
+    int day = 0;
+};
+
+inline static bool parse_stk_date_yyyymmdd(const char(&raw)[8], StkDate& out) {
+    for (char c : raw) {
+        if (c < '0' || c > '9') return false;
+    }
+
+    auto parse_part = [](const char* p, size_t len, int& val) -> bool {
+        auto [ptr, ec] = std::from_chars(p, p + len, val);
+        return ec == std::errc() && ptr == p + len;
+        };
+
+    if (!parse_part(raw + 0, 4, out.year) ||
+        !parse_part(raw + 4, 2, out.month) ||
+        !parse_part(raw + 6, 2, out.day)) {
+        return false;
+    }
+
+    return out.month >= 1 && out.month <= 12 &&
+        out.day >= 1 && out.day <= 31;
+}
 
 template<typename T>
 T read_value(const std::vector<uint8_t>& buffer, size_t& offset) {
@@ -248,27 +276,21 @@ inline static bool uncompress_entry_file(
 
     bool succes = false;
     if (entry.compressed_size < 5) {
-        result.clear();
-        return false;
+        std::cerr << "WARNING: entry.compressed_size < 5 (line " << __LINE__ << ") for " << entry.filename << std::endl;
     }
 
-    if (entry.compressed_size == 0) {
-        if (entry.uncompressed_size == 0) {
-            // std::cout << "  File: " << entry.filename << " - Empty (C:0, U:0).\n";
-            // uncompressed_final_data is already empty
-            succes = true;
-        } else {
-            // Compressed 0, Uncompressed > 0. This is odd.
-            // std::cout << "  File: " << entry.filename << " - Compressed size is 0, Uncompressed size is "
-            //    << entry.uncompressed_size << ". Treating as uncompressed zero-filled data.\n";
-            result = std::vector<uint8_t>(entry.uncompressed_size);
-            succes = true; // Or false, depending on how strictly you interpret "decompression"
-        }
-    } else if (entry.uncompressed_size == entry.compressed_size) {
-        // std::cout << "  File: " << entry.filename << " - Data appears uncompressed (C:" << entry.compressed_size
-        //    << ", U:" << entry.uncompressed_size << "). Using processed data directly.\n";
+    if (entry.compressed_size == 0 && entry.uncompressed_size > 0) {
+        // Compressed 0, Uncompressed > 0. This is odd.
+        std::cout << "  File: " << entry.filename << " - Compressed size is 0, Uncompressed size is "
+            << entry.uncompressed_size << ". Treating as uncompressed zero-filled data.\n";
         result = std::vector<uint8_t>(entry.uncompressed_size);
-        memcpy(buffer.data(), result.data(), entry.uncompressed_size);
+        succes = true; // Or false, depending on how strictly you interpret "decompression"
+    } else if (entry.uncompressed_size == entry.compressed_size) {
+         std::cout << "  File: " << entry.filename << " - Data appears uncompressed (C:" << entry.compressed_size
+            << ", U:" << entry.uncompressed_size << "). Using processed data directly.\n";
+         std::cout << "  Uncompressed flags: 0x" << std::hex << entry.flags << std::dec << std::endl;
+        result = std::vector<uint8_t>(entry.uncompressed_size);
+        memcpy(result.data(), buffer.data(), entry.uncompressed_size);
         succes = true;
     } else {
         /*if (entry.uncompressed_size < entry.compressed_size)
@@ -287,9 +309,9 @@ inline static bool uncompress_entry_file(
                 // std::cout << "LZMA Method\n";
                 succes = decompress_lzma(buffer, result, entry.uncompressed_size);
             } else {
-                /* std::cout << "Unsupported/Unknown Compression Method (header.flags_raw & 0x30 = 0x"
+                std::cout << "Unsupported/Unknown Compression Method (header.flags_raw & 0x30 = 0x"
                     << std::hex << (int)compression_method_flags << std::dec
-                    << "). Decompression marked as FAILED.\n";*/
+                    << "). Decompression marked as FAILED.\n";
                 succes = false;
             }
         }
@@ -351,6 +373,14 @@ int main(int argc, char* argv[]) {
     std::cout << "  Entry Table Key: 0x" << std::hex << header.xor_key << std::dec << "\n";
     std::cout << "  Num Entries: " << header.num_entries << "\n";
     std::cout << "  Entry Table Encrypted Size: " << header.entry_table_size << std::dec << ")\n";
+    StkDate date;
+    if (parse_stk_date_yyyymmdd(header.build_date, date)) {
+        char buf[11];
+        std::snprintf(buf, sizeof(buf), "%02d-%02d-%04d", date.month, date.day, date.year);
+        std::cout << "  Build Date (MMDDYYYY): " << buf << "\n";
+    } else {
+        std::cout << "  Build Date: <none/invalid>\n";
+    }
 
     if (header.signature != STK_PAK_SIGNATURE) {
         std::cerr << "Error: Invalid STK PAK signature." << std::endl;
@@ -361,11 +391,26 @@ int main(int argc, char* argv[]) {
         std::cerr << "Error: Entry table size is 0 but num_entries is " << header.num_entries << std::endl;
         return 1;
     }
+    if (header.entry_table_size < sizeof(StkPakHeader)) {
+        if (header.num_entries > 0) {
+            std::cerr << "Error: Invalid entry table size (" << header.entry_table_size << ")." << std::endl;
+            return 1;
+        }
+    }
 
-    std::vector<uint8_t> entry_table_buffer(header.entry_table_size);
-    if (header.entry_table_size > 0) {
-        ifs.read(reinterpret_cast<char*>(entry_table_buffer.data()), header.entry_table_size);
-        if (ifs.gcount() != static_cast<std::streamsize>(header.entry_table_size)) {
+    size_t raw_entry_table_size = (header.entry_table_size >= sizeof(StkPakHeader))
+        ? (header.entry_table_size - sizeof(StkPakHeader))
+        : 0;
+
+    if (raw_entry_table_size == 0 && header.num_entries > 0) {
+        std::cerr << "Error: Entry table size is 0 but num_entries is " << header.num_entries << std::endl;
+        return 1;
+    }
+
+    std::vector<uint8_t> entry_table_buffer(raw_entry_table_size);
+    if (raw_entry_table_size > 0) {
+        ifs.read(reinterpret_cast<char*>(entry_table_buffer.data()), raw_entry_table_size);
+        if (ifs.gcount() != static_cast<std::streamsize>(raw_entry_table_size)) {
             std::cerr << "Error: Could not read full entry table." << std::endl;
             return 1;
         }
@@ -427,7 +472,7 @@ int main(int argc, char* argv[]) {
                 continue;
             }
         }
-        
+
         xor_crypt(file_data_buffer, header.xor_key);
         int computed_crc = compute_crc32(file_data_buffer);
 
