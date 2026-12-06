@@ -149,7 +149,7 @@ inline static bool compress_data_lzma(const std::vector<uint8_t>& uncompressed_d
 }
 
 inline static bool compress_data_zlib(const std::vector<uint8_t>& uncompressed_data,
-    std::vector<uint8_t>& compressed_data) {
+    std::vector<uint8_t>& compressed_data, const std::string& file_name) {
     compressed_data.clear();
     if (uncompressed_data.empty()) {
         return true;
@@ -159,8 +159,8 @@ inline static bool compress_data_zlib(const std::vector<uint8_t>& uncompressed_d
     int result = compress2(compressed_data.data(), &buffer_size, uncompressed_data.data(), uncompressed_data.size(), Z_DEFAULT_COMPRESSION);
     compressed_data.resize(buffer_size);
 
-    if (compressed_data.size() >= uncompressed_data.size() || true) {
-        std::cout << "Pushing uncompressed" << std::endl;
+    if (compressed_data.size() >= uncompressed_data.size()) {
+        //std::cout << "Pushing uncompressed: " << file_name << std::endl;
         compressed_data.resize(uncompressed_data.size());
         memcpy_s(compressed_data.data(), compressed_data.size(), uncompressed_data.data(), uncompressed_data.size());
         return true;
@@ -266,7 +266,7 @@ int main(int argc, char* argv[]) {
             file_reader.close();
 
             //if (!compress_data_lzma(original_content, entry.temp_compressed_data)) {
-            if (!compress_data_zlib(original_content, entry.temp_compressed_data)) {
+            if (!compress_data_zlib(original_content, entry.temp_compressed_data, entry.filename)) {
                 std::lock_guard<std::mutex> lock(cout_mutex);
                 std::cerr << "  Error: zlib compression failed for " << relative_path_str << ". Skipping." << std::endl;
                 continue;
