@@ -154,34 +154,27 @@ inline static bool compress_data_zlib(const std::vector<uint8_t>& uncompressed_d
     if (uncompressed_data.empty()) {
         return true;
     }
-    compressed_data.resize(uncompressed_data.size());
-    uLongf buffer_size = compressed_data.size();
+    uLongf buffer_size = compressBound(uncompressed_data.size());
+    compressed_data.resize(buffer_size);
     int result = compress2(compressed_data.data(), &buffer_size, uncompressed_data.data(), uncompressed_data.size(), Z_DEFAULT_COMPRESSION);
     compressed_data.resize(buffer_size);
 
-    if (compressed_data.size() >= uncompressed_data.size()) {
-        //std::cout << "Pushing uncompressed: " << file_name << std::endl;
-        compressed_data.resize(uncompressed_data.size());
-        memcpy_s(compressed_data.data(), compressed_data.size(), uncompressed_data.data(), uncompressed_data.size());
-        return true;
-    }
-
     if (result == Z_BUF_ERROR) {
-        std::cerr << "ZLIB ERROR: output buffer too small" << std::endl;
+        std::cerr << "ZLIB ERROR: output buffer too small for " << file_name << std::endl;
         return false;
     }
     if (result == Z_MEM_ERROR) {
-        std::cerr << "ZLIB ERROR: not enough memory" << std::endl;
+        std::cerr << "ZLIB ERROR: not enough memory" << file_name << std::endl;
         return false;
     }
-    if (result == Z_MEM_ERROR) {
-        std::cerr << "ZLIB ERROR: invalid level" << std::endl;
+    if (result == Z_STREAM_ERROR) {
+        std::cerr << "ZLIB ERROR: invalid level" << file_name << std::endl;
         return false;
     }
     if (result == Z_OK) {
         return true;
     } else {
-        std::cerr << "ZLIB ERROR: Unhandled result" << std::endl;
+        std::cerr << "ZLIB ERROR: Unhandled result" << file_name << std::endl;
         throw std::exception("ZLIB ERROR: Unhandled result");
         return false;
     }
