@@ -16,5 +16,6 @@ Stk_unpacker is a command line tool written in C++ for extracting resources from
       --cache-dir <dir>   Directory for cached compressed files (default: <output_stk_file>.cache)
    Example:
       stk_packer ./my_assets_dir package.stk
-      stk_packer --no-cache ./my_assets_dir package.stk;```
+      stk_packer --no-cache ./my_assets_dir package.stk;
+      ```
 4. Generated .stk will be <output_stk_file>.
